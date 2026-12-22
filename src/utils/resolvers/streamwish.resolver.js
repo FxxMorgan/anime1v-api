@@ -29,17 +29,16 @@ function best(master, base) {
 
 async function redir(pageUrl) {
   try {
-    const dmca = ["playnixes.com", "niramirus.com", "medixiru.com", "hgplaycdn.com", "hglamioz.com"];
-    const main = ["kravaxxa.com", "davioad.com", "haxloppd.com", "tryzendm.com", "dumbalag.com"];
-    const rules = ["dhcplay.com", "hglink.to", "test.hglink.to", "wish-redirect.aiavh.com"];
+    // Only verified live StreamWish mirrors (dead/TLS-broken/ad-hijacked mirrors removed)
+    const LIVE_MIRRORS = ["niramirus.com", "asnwish.com"];
 
     const url = new URL(pageUrl);
-    const destination = rules.includes(url.hostname)
-      ? main[Math.floor(Math.random() * main.length)]
-      : dmca[Math.floor(Math.random() * dmca.length)];
+    const currentHost = url.hostname.replace(/^www\./, "").toLowerCase();
+    const candidates = LIVE_MIRRORS.filter((host) => host !== currentHost);
+    const pool = candidates.length > 0 ? candidates : LIVE_MIRRORS;
+    const destination = pool[Math.floor(Math.random() * pool.length)];
 
-    const finalURL = "https://" + destination + url.pathname + url.search;
-    return finalURL;
+    return "https://" + destination + url.pathname + url.search;
   } catch (error) {
     console.error('[SW RESOLVER] Error al generar redirectUrl:', error.message);
     return pageUrl;

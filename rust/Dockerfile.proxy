@@ -1,0 +1,31 @@
+FROM rust:1.85-slim AS builder
+
+WORKDIR /build
+
+COPY Cargo.toml ./
+COPY media-proxy ./media-proxy
+COPY anime1v-dl ./anime1v-dl
+
+RUN cargo build --release --bin anime1v-media-proxy
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && useradd -r -s /usr/sbin/nologin appuser
+
+COPY --from=builder /build/target/release/anime1v-media-proxy /usr/local/bin/anime1v-media-proxy
+
+USER appuser
+
+ENV PROXY_BIND=0.0.0.0 \
+    PROXY_PORT=3002
+
+EXPOSE 3002
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD curl -fsS http://localhost:${PROXY_PORT:-3002}/health || exit 1
+
+CMD ["anime1v-media-proxy"]

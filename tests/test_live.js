@@ -15,27 +15,28 @@ async function testLiveEpisode() {
   let targetEpisodeUrl = '';
 
   try {
-    console.log('1. Obteniendo la página principal para buscar el episodio más reciente...');
-    const response = await axios.get('https://www4.animeflv.net/', {
+    console.log('1. Obteniendo catálogo reciente desde AnimeAV1...');
+    const response = await axios.get('https://animeav1.com/', {
       headers: { 'User-Agent': UA_FIREFOX },
       timeout: 10000
     });
 
     const $ = cheerio.load(response.data);
-    
-    // El primer enlace a /ver/ en el home es el episodio más fresco de hoy
-    const latestPath = $('a[href^="/ver/"]').first().attr('href');
+    const latestPath = $('a[href^="/media/"]').first().attr('href');
 
     if (!latestPath) {
-      console.log('⚠️ No se pudo determinar el último episodio desde el home, usando fallback...');
-      targetEpisodeUrl = 'https://www4.animeflv.net/ver/one-piece-tv-1';
+      console.log('⚠️ No se pudo determinar el último anime desde el home, usando fallback...');
+      targetEpisodeUrl = 'https://animeav1.com/media/naruto/1';
     } else {
-      targetEpisodeUrl = `https://www4.animeflv.net${latestPath}`;
-      console.log(`✨ ¡Encontrado episodio fresquísimo! URL: ${targetEpisodeUrl}`);
+      const normalized = latestPath.replace(/\/$/, '');
+      targetEpisodeUrl = normalized.split('/').filter(Boolean).length >= 3
+        ? `https://animeav1.com${normalized}`
+        : `https://animeav1.com${normalized}/1`;
+      console.log(`✨ ¡Encontrado episodio! URL: ${targetEpisodeUrl}`);
     }
   } catch (err) {
-    console.warn('⚠️ Error al cargar el home, usando One Piece como fallback:', err.message);
-    targetEpisodeUrl = 'https://www4.animeflv.net/ver/one-piece-tv-1';
+    console.warn('⚠️ Error al cargar el home, usando Naruto como fallback:', err.message);
+    targetEpisodeUrl = 'https://animeav1.com/media/naruto/1';
   }
 
   console.log(`\n2. Scrapeando enlaces de video del episodio...`);
@@ -60,7 +61,7 @@ async function testLiveEpisode() {
 
   // Filtrar enlaces de interés
   const voeLinks = allLinks.filter(l => l.url.includes('voe'));
-  const swLinks = allLinks.filter(l => l.url.includes('wish') || l.url.includes('playnix') || l.url.includes('medix') || l.url.includes('awish'));
+  const swLinks = allLinks.filter(l => l.url.includes('wish') || l.url.includes('niramirus') || l.url.includes('asnwish'));
   const stLinks = allLinks.filter(l => l.url.includes('tape'));
 
   console.log(`   - Enlaces VOE: ${voeLinks.length}`);

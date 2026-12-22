@@ -1,13 +1,19 @@
 {
   "name": "anime1v-api",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Backend reconstruido para Anime1v API",
   "main": "src/server.js",
   "type": "commonjs",
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "check": "node --check src/server.js"
+    "dl": "node descargador.js",
+    "test": "node --test tests/unit/*.test.js",
+    "check": "node -e \"const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>{const p=path.join(d,e.name);return e.isDirectory()?walk(p):e.name.endsWith('.js')?[p]:[]});for(const f of [...walk('src'),'descargador.js']){cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'})}console.log('Syntax check OK');\"",
+    "rust:build": "cargo build --release --manifest-path rust/Cargo.toml",
+    "rust:test": "cargo test --manifest-path rust/Cargo.toml",
+    "rust:proxy": "./rust/target/release/anime1v-media-proxy",
+    "rust:dl": "./rust/target/release/anime1v-dl"
   },
   "keywords": [
     "anime",
@@ -27,6 +33,8 @@
     "ffmpeg-static": "^5.3.0",
     "fluent-ffmpeg": "^2.1.3",
     "helmet": "^7.1.0",
+    "ioredis": "^6.2.0",
+    "megajs": "^1.3.10",
     "morgan": "^1.10.0",
     "prompts": "^2.4.2",
     "puppeteer": "^24.42.0",

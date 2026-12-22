@@ -1,15 +1,17 @@
+const axios = require("axios");
 const cheerio = require("cheerio");
 const { URL } = require("node:url");
 const { ApiError } = require("./api-error");
 const {
+  DEFAULT_HEADERS,
   fetchHtmlWithHeaders,
   findFirstUrl,
   isLikelyVideoUrl,
   normalizeExtractedUrl,
 } = require("./http");
 
-// Shared browser instance
-const { getBrowser } = require("./browser");
+// Shared browser instance with concurrency semaphore
+const { withPage } = require("./browser");
 
 // yt-dlp high-speed resolver
 const ytdlpResolver = require("./resolvers/ytdlp.resolver");
@@ -46,93 +48,91 @@ function getRefererForUrl(url) {
 async function resolveEmbedWithPuppeteer(url, referer) {
   debugLog("Puppeteer", "Resolving URL", url);
   try {
-    const browser = await getBrowser();
-    const page = await browser.newPage();
-
-    await page.setUserAgent(
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    );
-
-    if (referer) {
-      await page.setExtraHTTPHeaders({ Referer: referer });
-    }
-
-    // 1. Activar interceptación de peticiones de red
-    await page.setRequestInterception(true);
-
-    let interceptedUrl = null;
-    page.on("request", (req) => {
-      const rUrl = req.url();
-      const type = req.resourceType();
-      
-      // Capturar la URL del stream de video objetivo
-      const isMedia = /\.(?:m3u8|mp4)(?:\?|#|$)/i.test(rUrl);
-      if (
-        !interceptedUrl &&
-        type !== "document" &&
-        isMedia &&
-        !rUrl.startsWith("blob:") &&
-        !rUrl.includes("blank")
-      ) {
-        interceptedUrl = rUrl;
+    const html = await withPage(async (page) => {
+      if (referer) {
+        await page.setExtraHTTPHeaders({ Referer: referer });
       }
 
-      // 2. Bloquear elementos pesados que no aportan a la extracción
-      const blockTypes = ["image", "stylesheet", "font"];
-      if (blockTypes.includes(type)) {
-        req.abort();
-        return;
+      // 1. Activar interceptación de peticiones de red
+      await page.setRequestInterception(true);
+
+      let interceptedUrl = null;
+      page.on("request", (req) => {
+        const rUrl = req.url();
+        const type = req.resourceType();
+
+        // Capturar la URL del stream de video objetivo
+        const isMedia = /\.(?:m3u8|mp4)(?:\?|#|$)/i.test(rUrl);
+        if (
+          !interceptedUrl &&
+          type !== "document" &&
+          isMedia &&
+          !rUrl.startsWith("blob:") &&
+          !rUrl.includes("blank")
+        ) {
+          interceptedUrl = rUrl;
+        }
+
+        // 2. Bloquear elementos pesados que no aportan a la extracción
+        const blockTypes = ["image", "stylesheet", "font"];
+        if (blockTypes.includes(type)) {
+          req.abort();
+          return;
+        }
+
+        // 3. Bloquear dominios y scripts de redes de publicidad invasivas
+        const isAd = /(google-analytics|doubleclick|adsterra|exoclick|popads|propellerads|clickadu|popcash|adnxs|mgid|outbrain|taboola|histats|amung|jads|ero-advertising|realsrv|admaven|coinhive|monetize|track|adshost|adsrv|a.bestcontent|a.shorte)/i.test(rUrl);
+        if (isAd || (type === "script" && !rUrl.includes("player") && !rUrl.includes("video") && !rUrl.includes("jwplatform") && !rUrl.includes("plyr"))) {
+          req.abort();
+          return;
+        }
+
+        req.continue();
+      });
+
+      // Wait for page to load
+      await page.goto(url, { waitUntil: "networkidle2", timeout: 15000 });
+
+      // Attempt to click play buttons to trigger video load
+      try {
+        const playBtnSelectors =
+          ".play-button, button, .vjs-big-play-button, [role='button'], .jw-icon-display, .plyr__control--overlaid";
+        const playBtn = await page.$(playBtnSelectors);
+        if (playBtn) await playBtn.click();
+      } catch (_e) {}
+
+      // Wait for potential JS to execute and requests to fire
+      await new Promise((r) => setTimeout(r, 4000));
+
+      // Try clicking inside iframes
+      if (!interceptedUrl) {
+        for (const frame of page.frames()) {
+          try {
+            const playBtn = await frame.$(
+              ".play-button, button, .vjs-big-play-button, [role='button'], .jw-icon-display, .plyr__control--overlaid"
+            );
+            if (playBtn) await playBtn.click();
+          } catch (_e) {}
+        }
+        await new Promise((r) => setTimeout(r, 3000));
       }
 
-      // 3. Bloquear dominios y scripts de redes de publicidad invasivas
-      const isAd = /(google-analytics|doubleclick|adsterra|exoclick|popads|propellerads|clickadu|popcash|adnxs|mgid|outbrain|taboola|histats|amung|jads|ero-advertising|realsrv|admaven|coinhive|monetize|track|adshost|adsrv|a.bestcontent|a.shorte)/i.test(rUrl);
-      if (isAd || (type === "script" && !rUrl.includes("player") && !rUrl.includes("video") && !rUrl.includes("jwplatform") && !rUrl.includes("plyr"))) {
-        req.abort();
-        return;
+      if (interceptedUrl) {
+        debugLog("Puppeteer", "Intercepted media URL", interceptedUrl);
+        return { interceptedUrl };
       }
 
-      req.continue();
+      return { html: await page.content() };
     });
 
-    // Wait for page to load
-    await page.goto(url, { waitUntil: "networkidle2", timeout: 15000 });
-
-    // Attempt to click play buttons to trigger video load
-    try {
-      const playBtnSelectors =
-        ".play-button, button, .vjs-big-play-button, [role='button'], .jw-icon-display, .plyr__control--overlaid";
-      const playBtn = await page.$(playBtnSelectors);
-      if (playBtn) await playBtn.click();
-    } catch (e) {}
-
-    // Wait for potential JS to execute and requests to fire
-    await new Promise((r) => setTimeout(r, 4000));
-
-    // Try clicking inside iframes
-    if (!interceptedUrl) {
-      for (const frame of page.frames()) {
-        try {
-          const playBtn = await frame.$(
-            ".play-button, button, .vjs-big-play-button, [role='button'], .jw-icon-display, .plyr__control--overlaid"
-          );
-          if (playBtn) await playBtn.click();
-        } catch (e) {}
-      }
-      await new Promise((r) => setTimeout(r, 3000));
+    if (html && html.interceptedUrl) {
+      return html.interceptedUrl;
     }
 
-    if (interceptedUrl) {
-      debugLog("Puppeteer", "Intercepted media URL", interceptedUrl);
-      await page.close();
-      return interceptedUrl;
-    }
+    const pageHtml = html?.html || "";
+    debugLog("Puppeteer", "Fetched HTML length", pageHtml.length);
 
-    const html = await page.content();
-    await page.close();
-
-    debugLog("Puppeteer", "Fetched HTML length", html.length);
-
-    const $ = cheerio.load(html);
+    const $ = cheerio.load(pageHtml);
 
     // Try many patterns
     const patterns = [
@@ -147,7 +147,7 @@ async function resolveEmbedWithPuppeteer(url, referer) {
     ];
 
     for (const pattern of patterns) {
-      const match = html.match(pattern);
+      const match = pageHtml.match(pattern);
       if (match && match[1] && isLikelyVideoUrl(match[1])) {
         debugLog("Puppeteer", "Found URL", match[1]);
         return match[1];
@@ -316,39 +316,129 @@ async function resolveDoodstreamUrl(url, referer) {
   }
 }
 
-async function resolveDroploadUrl(url, referer) {
-  debugLog("Dropload", "Resolving URL", url);
+async function resolveYourUploadUrl(url, referer) {
+  debugLog("YourUpload", "Resolving URL", url);
   try {
     const { html } = await fetchHtmlWithHeaders(url, referer);
-    debugLog("Dropload", "Fetched HTML length", html.length);
+    debugLog("YourUpload", "Fetched HTML length", html.length);
 
     const extracted = findFirstUrl(html, [
-      /(https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/i,
-      /sources?\s*:\s*\[\s*\{[^}]*(?:file|src)\s*:\s*["'](https?:\/\/[^"']+)["']/i,
-      /file\s*:\s*["'](https?:[^\s"']+)["']/i,
-      /"file"\s*:\s*"([^"]+)"/i,
-      /"source"\s*:\s*"([^"]+)"/i,
-      /player\.config\s*=\s*\{[^}]*file\s*:\s*["']([^"']+)["']/i,
-      /player\.setup\(\{[^}]*file\s*:\s*["']([^"']+)["']/i,
-      /(https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*)/i,
+      /file["']?\s*:\s*["']([^"']+\.mp4[^"']*)["']/i,
+      /sources?\s*:\s*\[\s*\{[^}]*src\s*:\s*["']([^"']+)["']/i,
+      /property=["']og:video["'][^>]*content=["']([^"']+)["']/i,
+      /content=["']([^"']+)["'][^>]*property=["']og:video["']/i,
     ]);
 
-    if (extracted && !extracted.startsWith("blob:")) {
-      debugLog("Dropload", "Found URL", extracted);
+    if (extracted) {
+      debugLog("YourUpload", "Found URL", extracted);
       return extracted;
     }
 
-    const dataMatch = html.match(/data-src=["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i);
-    if (dataMatch && dataMatch[1] && !dataMatch[1].startsWith("blob:")) {
-      debugLog("Dropload", "Found data-src URL", dataMatch[1]);
-      return normalizeExtractedUrl(dataMatch[1]);
-    }
-
-    debugLog("Dropload", "No URL found in HTML");
+    debugLog("YourUpload", "No URL found");
     return null;
   } catch (err) {
-    debugLog("Dropload", "Error", err.message);
+    debugLog("YourUpload", "Error", err.message);
     return null;
+  }
+}
+
+async function verifyStreamReachable(streamUrl, referer) {
+  if (!streamUrl || typeof streamUrl !== "string") {
+    return false;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(streamUrl);
+  } catch (_err) {
+    return false;
+  }
+
+  const effectiveReferer = referer || `${parsed.origin}/`;
+  const reqHeaders = {
+    ...DEFAULT_HEADERS,
+    Referer: effectiveReferer,
+    Range: "bytes=0-2047",
+  };
+
+  try {
+    const res = await axios.get(streamUrl, {
+      timeout: 5000,
+      maxRedirects: 5,
+      responseType: "arraybuffer",
+      headers: reqHeaders,
+      validateStatus: () => true,
+    });
+
+    if (res.status !== 200 && res.status !== 206) {
+      debugLog("verifyStream", `Rejected status ${res.status}`, streamUrl);
+      return false;
+    }
+
+    const ct = String(res.headers["content-type"] || "").toLowerCase();
+    if (ct.includes("text/html")) {
+      debugLog("verifyStream", `Rejected text/html`, streamUrl);
+      return false;
+    }
+
+    const looksHls =
+      /\.m3u8|\/m3u8\//i.test(streamUrl) ||
+      ct.includes("mpegurl") ||
+      ct.includes("x-mpegurl");
+
+    if (looksHls) {
+      const text = Buffer.from(res.data || []).toString("utf8");
+      if (text.includes("#EXTM3U")) {
+        const lines = text.split(/\r?\n/);
+        let sampleUri = null;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          if (trimmed.startsWith("#EXT-X-MAP")) {
+            const m = trimmed.match(/URI="([^"]+)"/i);
+            if (m && m[1]) {
+              sampleUri = m[1];
+              break;
+            }
+            continue;
+          }
+          if (!trimmed.startsWith("#")) {
+            sampleUri = trimmed;
+            break;
+          }
+        }
+
+        if (sampleUri) {
+          let resolvedSeg;
+          try {
+            resolvedSeg = new URL(sampleUri, streamUrl).href;
+          } catch (_e) {
+            return false;
+          }
+          const segRes = await axios.get(resolvedSeg, {
+            timeout: 5000,
+            maxRedirects: 5,
+            responseType: "arraybuffer",
+            headers: {
+              ...DEFAULT_HEADERS,
+              Referer: effectiveReferer,
+              Range: "bytes=0-511",
+            },
+            validateStatus: () => true,
+          });
+          const segCt = String(segRes.headers["content-type"] || "").toLowerCase();
+          if ((segRes.status !== 200 && segRes.status !== 206) || segCt.includes("text/html")) {
+            debugLog("verifyStream", `Rejected HLS segment status=${segRes.status} ct=${segCt}`, resolvedSeg);
+            return false;
+          }
+        }
+      }
+    }
+
+    return true;
+  } catch (err) {
+    debugLog("verifyStream", `Reachability check failed: ${err.message}`, streamUrl);
+    return false;
   }
 }
 
@@ -370,8 +460,24 @@ async function resolveEmbedUrl(url, parentUrl = null) {
 
   debugLog("resolveEmbed", `Host: ${host}, Path: ${pathname}`, url);
 
+  // 0. Instant direct transforms (no browser needed)
+  if (/pixeldrain\.com/i.test(host)) {
+    const pathParts = parsed.pathname.split("/").filter(Boolean);
+    const isFileApi = pathParts[0] === "api" && pathParts[1] === "file" && pathParts[2];
+    const isUserShare = pathParts[0] === "u" && pathParts[1];
+    const fileId = isFileApi ? pathParts[2] : isUserShare ? pathParts[1] : null;
+    if (fileId) {
+      return `https://pixeldrain.com/api/file/${fileId}?download`;
+    }
+  }
+
+  if (/yourupload/i.test(host)) {
+    const resolved = await resolveYourUploadUrl(url, referer);
+    if (resolved) return resolved;
+  }
+
   // 1. High Performance Modular Resolvers
-  if (/wish|awish|playnix|medix|niramirus|kravaxxa|davioad|haxlopp|tryzendm|dumbalag|dhcplay|hglink/i.test(host)) {
+  if (/wish|niramirus|asnwish/i.test(host)) {
     const resolved = await extractStreamwish(url);
     if (resolved) return resolved;
   }
@@ -381,18 +487,22 @@ async function resolveEmbedUrl(url, parentUrl = null) {
     if (resolved) return resolved;
   }
 
-  if (/voe/i.test(host) || /\/e\//.test(pathname)) {
+  const isKnownNonVoe =
+    /streamtape|streamwish|niramirus|asnwish|byse|filemoon|dood|mixdrop|vidhide|ryderjet|mp4upload|yourupload|zilla-networks/i.test(
+      host
+    );
+  if (/voe/i.test(host) || (!isKnownNonVoe && /\/e\//.test(pathname))) {
     const resolved = await extractVoe(url);
     if (resolved) return resolved;
   }
 
   // 2. Specific Inline Resolvers
-  if (/hqq\.tv|netu|waaw/i.test(host)) {
+  if (/hqq\.(?:tv|ac)|netu|waaw/i.test(host)) {
     const resolved = await resolveHqqUrl(url, referer);
     if (resolved) return resolved;
   }
 
-  if (/vidhide/i.test(host)) {
+  if (/vidhide|ryderjet/i.test(host)) {
     const resolved = await resolveVidhideUrl(url, referer);
     if (resolved) return resolved;
   }
@@ -402,13 +512,8 @@ async function resolveEmbedUrl(url, parentUrl = null) {
     if (resolved) return resolved;
   }
 
-  if (/dood|dstream|ds2play|doods/i.test(host)) {
+  if (/dood|dstream|doods/i.test(host)) {
     const resolved = await resolveDoodstreamUrl(url, referer);
-    if (resolved) return resolved;
-  }
-
-  if (/dropload|dr0pstream|drop\.download/i.test(host)) {
-    const resolved = await resolveDroploadUrl(url, referer);
     if (resolved) return resolved;
   }
 
@@ -426,14 +531,12 @@ async function resolveEmbedUrl(url, parentUrl = null) {
     throw new Error("No se pudo resolver enlace directo en MP4Upload");
   }
 
-  // 2.5. yt-dlp High-Speed Resolver
-  if (ytdlpResolver.isAvailable) {
-    const ytdlpResolved = await ytdlpResolver.extractWithYtdlp(url, referer);
-    if (ytdlpResolved) return ytdlpResolved;
-  }
+  // 2.5. yt-dlp High-Speed Resolver (lazily checks availability once)
+  const ytdlpResolved = await ytdlpResolver.extractWithYtdlp(url, referer);
+  if (ytdlpResolved) return ytdlpResolved;
 
   // 3. Puppeteer Protected Fallback
-  const isProtectedSite = /wish|playnix|medix|niramirus|kravaxxa|davioad|haxlopp|tryzendm|dumbalag|dhcplay|hglink|vidhide|voe|mixdrop|dood|dropload/i.test(host);
+  const isProtectedSite = /wish|niramirus|asnwish|vidhide|ryderjet|voe|mixdrop|dood/i.test(host);
   if (isProtectedSite) {
     debugLog("resolveEmbed", "Using Puppeteer for protected site", null);
     const resolved = await resolveEmbedWithPuppeteer(url, referer);
@@ -458,7 +561,8 @@ module.exports = {
   resolveHqqUrl,
   resolveMixdropUrl,
   resolveDoodstreamUrl,
-  resolveDroploadUrl,
+  resolveYourUploadUrl,
   resolveEmbedWithPuppeteer,
   resolveEmbedUrl,
+  verifyStreamReachable,
 };

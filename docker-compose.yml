@@ -1,0 +1,77 @@
+services:
+  anime1v-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: anime1v-api
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DOWNLOADS_DIR: downloads
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium
+    volumes:
+      - ./downloads:/app/downloads
+    mem_limit: 1g
+    shm_size: "256m"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Satélite opcional en Rust (Proxy HLS + Imágenes de bajo consumo).
+  # Activar solo proxy: docker compose --profile rust-proxy up -d --build
+  # Activar stack escalable (API + Redis + Proxy Rust): docker compose --profile scale up -d --build
+  media-proxy:
+    profiles: ["rust-proxy", "scale"]
+    build:
+      context: ./rust
+      dockerfile: Dockerfile.proxy
+    container_name: anime1v-media-proxy
+    restart: unless-stopped
+    ports:
+      - "${PROXY_PORT:-3002}:3002"
+    environment:
+      PROXY_BIND: 0.0.0.0
+      PROXY_PORT: 3002
+      MAX_IMAGE_BYTES: 10485760
+      # PUBLIC_PROXY_URL: https://media.tu-dominio.com
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3002/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Caché distribuida + Rate Limit compartido (opcional para escalado multi-réplica).
+  # Uso: agrega REDIS_URL=redis://redis:6379 en .env y ejecuta:
+  #   docker compose --profile scale up -d --build
+  redis:
+    profiles: ["scale"]
+    image: redis:7-alpine
+    container_name: anime1v-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - allkeys-lru
+    mem_limit: 160m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

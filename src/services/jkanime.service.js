@@ -794,8 +794,73 @@ async function getEpisodeLinks(urlCandidate, includeMegaRaw, excludeServersRaw) 
   };
 }
 
+async function getCatalog(page, genre) {
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const cleanGenre = typeof genre === "string" ? genre.trim().toLowerCase() : "";
+
+  let catalogUrl = `https://${DEFAULT_DOMAIN}/directorio?pagina=${pageNum}`;
+  if (cleanGenre) {
+    catalogUrl += `&genero=${encodeURIComponent(cleanGenre)}`;
+  }
+
+  const html = await fetchHtml(catalogUrl);
+  let results = [];
+  let hasMore = false;
+
+  const animesLiteral = extractVarLiteral(html, "animes");
+  if (animesLiteral) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(animesLiteral);
+    } catch (_err) {
+      parsed = safeEvaluate(`(${animesLiteral})`);
+    }
+
+    if (parsed && Array.isArray(parsed.data)) {
+      results = parsed.data
+        .filter((item) => item && item.title && (item.url || item.slug))
+        .map((item) => ({
+          id: item.id ?? null,
+          title: item.title,
+          slug: item.slug || null,
+          url: resolveAbsoluteUrl(item.url || `/${item.slug}/`, DEFAULT_DOMAIN),
+          image: resolveAbsoluteUrl(item.image, DEFAULT_DOMAIN),
+          backdrop: null,
+          type: item.tipo || item.type || null,
+          score: null,
+          status: item.estado || item.status || null,
+          year: null,
+        }));
+
+      hasMore =
+        Boolean(parsed.next_page_url) ||
+        (Number.isFinite(Number(parsed.current_page)) &&
+          Number.isFinite(Number(parsed.last_page)) &&
+          Number(parsed.current_page) < Number(parsed.last_page));
+    }
+  }
+
+  if (results.length === 0) {
+    results = parseSearchResultsFromHtml(html, DEFAULT_DOMAIN);
+    hasMore = results.length >= 20;
+  }
+
+  return {
+    success: true,
+    data: {
+      page: pageNum,
+      genre: cleanGenre || null,
+      results,
+      count: results.length,
+      hasMore,
+    },
+    source: "jkanime",
+  };
+}
+
 module.exports = {
   searchAnime,
   getAnimeInfo,
   getEpisodeLinks,
+  getCatalog,
 };

@@ -160,7 +160,7 @@ async function searchAnime(query, domainCandidate) {
   }
 
   const domain = (domainCandidate || DEFAULT_DOMAIN).toString().trim();
-  const searchUrl = `https://${domain}/directorio?search=${encodeURIComponent(cleanQuery)}`;
+  const searchUrl = `https://${domain}/directorio?q=${encodeURIComponent(cleanQuery)}`;
   const html = await fetchHtml(searchUrl);
 
   const $ = cheerio.load(html);
@@ -328,8 +328,67 @@ async function getEpisodeLinks(urlCandidate) {
   };
 }
 
+function parseCatalogCards(html, domain) {
+  const $ = cheerio.load(html);
+  const results = [];
+
+  $("article.anime").each((_, element) => {
+    const card = $(element);
+    const link = card.find("a[href^='/anime/']").first().attr("href");
+    const title = card.find("h3.title").first().text().trim();
+    const image = card.find("img").first().attr("src");
+
+    if (!link || !title) return;
+
+    const slug = link.replace("/anime/", "");
+    const typeEl = card.find(".anime-type-peli, .anime-type-serie, .anime-type-ova").first();
+    const type = typeEl.text().trim() || null;
+
+    results.push({
+      id: null,
+      title,
+      slug,
+      url: `https://${domain}${link}`,
+      image: image ? `https://${domain}${image}` : null,
+      backdrop: null,
+      type: type || "Anime",
+      score: null,
+      status: null,
+      year: null,
+    });
+  });
+
+  return results;
+}
+
+async function getCatalog(page, genre) {
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const cleanGenre = typeof genre === "string" ? genre.trim().toLowerCase() : "";
+
+  let catalogUrl = `https://${DEFAULT_DOMAIN}/directorio?p=${pageNum}`;
+  if (cleanGenre) {
+    catalogUrl += `&genero[]=${encodeURIComponent(cleanGenre)}`;
+  }
+
+  const html = await fetchHtml(catalogUrl);
+  const results = parseCatalogCards(html, DEFAULT_DOMAIN);
+
+  return {
+    success: true,
+    data: {
+      page: pageNum,
+      genre: cleanGenre || null,
+      results,
+      count: results.length,
+      hasMore: results.length >= 20,
+    },
+    source: "tioanime",
+  };
+}
+
 module.exports = {
   searchAnime,
   getAnimeInfo,
   getEpisodeLinks,
+  getCatalog,
 };

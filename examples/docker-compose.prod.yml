@@ -1,0 +1,63 @@
+# Arquitectura Nivel 3 (Ejemplo): API + Reverse Proxy Nginx + Redis (opcional/futuro)
+# Uso:
+#   docker compose -f examples/docker-compose.prod.yml up -d --build
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: anime1v-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - nginx_cache:/var/cache/nginx
+    depends_on:
+      anime1v-api:
+        condition: service_healthy
+
+  anime1v-api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: anime1v-api-prod
+    init: true
+    restart: unless-stopped
+    expose:
+      - "3000"
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      TRUST_PROXY: "true"
+      CACHE_ENABLED: "true"
+      CACHE_TTL_MS: "300000"
+      MAX_CONCURRENT_PAGES: "2"
+      REDIS_URL: "redis://redis:6379"
+    volumes:
+      - ../downloads:/app/downloads
+    mem_limit: 1536m
+    shm_size: "256m"
+    depends_on:
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Plantilla de caché distribuida para cuando quieras reemplazar la caché en memoria
+  # por Redis en despliegues con múltiples réplicas de la API.
+  redis:
+    image: redis:7-alpine
+    container_name: anime1v-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+
+volumes:
+  nginx_cache:
+  redis_data:

@@ -13,120 +13,37 @@ const { extractVoe } = require("../utils/resolvers/voe.resolver");
 const { extractStreamwish } = require("../utils/resolvers/streamwish.resolver");
 const { extractStreamtape } = require("../utils/resolvers/streamtape.resolver");
 
-let puppeteerBrowser = null;
+const { resolveEmbedWithPuppeteer } = require("../utils/resolvers");
 
-async function getPuppeteerBrowser() {
-  if (!puppeteerBrowser) {
-    const puppeteer = require("puppeteer");
-    puppeteerBrowser = await puppeteer.launch({
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    });
+const DOWNLOAD_HISTORY_TTL_MS = Number(process.env.DOWNLOAD_HISTORY_TTL_MS || 2 * 60 * 60 * 1000);
+const MAX_HISTORY_ENTRIES = Number(process.env.MAX_DOWNLOAD_HISTORY || 500);
+
+function pruneStore(store) {
+  const cutoff = Date.now() - DOWNLOAD_HISTORY_TTL_MS;
+  for (const [id, entry] of store.entries()) {
+    const isTerminal =
+      entry.status === "completed" || entry.status === "failed" || Boolean(entry.completedAt);
+    const ts = entry.updatedAt || entry.createdAt || 0;
+    if (isTerminal && ts < cutoff) {
+      store.delete(id);
+    }
   }
-  return puppeteerBrowser;
+
+  if (store.size > MAX_HISTORY_ENTRIES) {
+    for (const [id, entry] of store.entries()) {
+      if (store.size <= MAX_HISTORY_ENTRIES) break;
+      const isTerminal =
+        entry.status === "completed" || entry.status === "failed" || Boolean(entry.completedAt);
+      if (isTerminal) {
+        store.delete(id);
+      }
+    }
+  }
 }
 
-async function resolveEmbedWithPuppeteer(url, referer) {
-  debugLog("Puppeteer", "Resolving URL", url);
-  try {
-    const browser = await getPuppeteerBrowser();
-    const page = await browser.newPage();
-    
-    await page.setUserAgent(
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    );
-    
-    if (referer) {
-      await page.setExtraHTTPHeaders({ Referer: referer });
-    }
-
-    let interceptedUrl = null;
-    page.on("request", (req) => {
-      const rUrl = req.url();
-      const isDocument = req.resourceType() === "document";
-      const isMedia = /\.(?:m3u8|mp4)(?:\?|#|$)/i.test(rUrl);
-      if (!interceptedUrl && !isDocument && isMedia && !rUrl.startsWith("blob:") && !rUrl.includes("blank")) {
-        interceptedUrl = rUrl;
-      }
-    });
-    
-    // Wait for page to fully load
-    await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 });
-    
-    // Attempt to click play buttons to trigger video load
-    try {
-      const playBtnSelectors = '.play-button, button, .vjs-big-play-button, [role="button"], .jw-icon-display, .plyr__control--overlaid';
-      const playBtn = await page.$(playBtnSelectors);
-      if (playBtn) await playBtn.click();
-    } catch(e) {}
-
-    // Wait for potential JS to execute and requests to fire
-    await new Promise(r => setTimeout(r, 4000));
-
-    // Try clicking inside iframes (common in SPAs like new Filemoon)
-    if (!interceptedUrl) {
-      for (const frame of page.frames()) {
-        try {
-          const playBtn = await frame.$('.play-button, button, .vjs-big-play-button, [role="button"], .jw-icon-display, .plyr__control--overlaid');
-          if (playBtn) await playBtn.click();
-        } catch(e) {}
-      }
-      await new Promise(r => setTimeout(r, 3000));
-    }
-
-    if (interceptedUrl) {
-      debugLog("Puppeteer", "Intercepted media URL", interceptedUrl);
-      await page.close();
-      return interceptedUrl;
-    }
-    
-    const html = await page.content();
-    await page.close();
-    
-    debugLog("Puppeteer", "Fetched HTML length", html.length);
-    
-    const $ = cheerio.load(html);
-    
-    // Try many patterns
-    const patterns = [
-      /sources?\s*:\s*\[\s*\{[^}]*(?:file|src)\s*:\s*['"]([^'"]+)['"]/i,
-      /"file"\s*:\s*"([^"]+)"/i,
-      /"source"\s*:\s*"([^"]+)"/i,
-      /"video"\s*:\s*"([^"]+)"/i,
-      /(https?:\/\/[^\s"'>]+\.(?:mp4|m3u8)[^\s"'>]*)/i,
-      /video\s*src\s*=\s*["']([^"']+)["']/i,
-      /source\s+src\s*=\s*["']([^"']+)["']/i,
-      /data-src\s*=\s*["']([^"']+)["']/i,
-    ];
-    
-    for (const pattern of patterns) {
-      const match = html.match(pattern);
-      if (match && match[1] && isLikelyVideoUrl(match[1])) {
-        debugLog("Puppeteer", "Found URL", match[1]);
-        return match[1];
-      }
-    }
-    
-    // Try video element
-    const videoSrc = $("video").attr("src");
-    if (videoSrc && isLikelyVideoUrl(videoSrc)) {
-      return videoSrc;
-    }
-    
-    // Try data attributes
-    const dataElements = $("[data-src], [data-source], [data-video], [data-file]");
-    for (let i = 0; i < dataElements.length; i++) {
-      const dataSrc = $(dataElements[i]).attr("data-src") || $(dataElements[i]).attr("data-source");
-      if (dataSrc && isLikelyVideoUrl(dataSrc)) {
-        return dataSrc;
-      }
-    }
-    
-    return null;
-  } catch (err) {
-    debugLog("Puppeteer", "Error", err.message);
-    return null;
-  }
+function pruneOldRecords() {
+  pruneStore(downloadStore);
+  pruneStore(batchStore);
 }
 
 const downloadStore = new Map();
@@ -576,32 +493,6 @@ async function resolveOkruUrl(url, referer) {
   }
 }
 
-async function resolveFembedUrl(url, referer) {
-  debugLog("Fembed", "Resolving URL", url);
-  try {
-    const { html, headers } = await fetchHtmlWithHeaders(url, referer);
-    debugLog("Fembed", "Fetched HTML length", html.length);
-    debugLog("Fembed", "Content-Type", headers["content-type"]);
-
-    const extracted = findFirstUrl(html, [
-      /sources?\s*:\s*\[\s*\{[^}]*src\s*:\s*["']([^"']+)["']/i,
-      /file["']?\s*:\s*["']([^"']+)["']/i,
-      /video\s*=\s*["']([^"']+\.mp4[^"']*)["']/i,
-    ]);
-
-    if (extracted) {
-      debugLog("Fembed", "Found URL", extracted);
-      return extracted;
-    }
-
-    debugLog("Fembed", "No URL found");
-    return null;
-  } catch (err) {
-    debugLog("Fembed", "Error", err.message);
-    return null;
-  }
-}
-
 async function resolveVoeUrl(url, referer) {
   debugLog("VOE", "Resolving URL with native decrypter", url);
   try {
@@ -855,7 +746,7 @@ async function resolveEmbedUrl(url, record, candidate) {
   debugLog("resolveEmbed", `Host: ${host}, Path: ${pathname}`, url);
 
   // 1. SPECIFIC DOMAIN RESOLVERS FIRST
-  if (/streamwish|sfastwish|flaswish/i.test(host)) {
+  if (/streamwish|sfastwish|flaswish|niramirus|asnwish/i.test(host)) {
     debugLog("resolveEmbed", "Using Streamwish resolver", null);
     const resolved = await resolveStreamwishUrl(url, referer);
     if (!resolved) throw new Error("No se pudo resolver enlace directo en Streamwish");
@@ -890,14 +781,7 @@ async function resolveEmbedUrl(url, record, candidate) {
     return resolved;
   }
 
-  if (/embedsito|fembed|mycloud/i.test(host)) {
-    debugLog("resolveEmbed", "Using Fembed resolver", null);
-    const resolved = await resolveFembedUrl(url, referer);
-    if (!resolved) throw new Error("No se pudo resolver enlace directo en Fembed");
-    return resolved;
-  }
-
-  if (/hqq\.tv|netu|waaw/i.test(host)) {
+  if (/hqq\.(?:tv|ac)|netu|waaw/i.test(host)) {
     debugLog("resolveEmbed", "Using Hqq/Netu resolver", null);
     const resolved = await resolveHqqUrl(url, referer);
     if (!resolved) throw new Error("No se pudo resolver enlace directo en Hqq/Netu");
@@ -911,13 +795,13 @@ async function resolveEmbedUrl(url, record, candidate) {
     return resolved;
   }
 
-  if (/vidhidevip|vidhide/i.test(host)) {
+  if (/vidhidevip|vidhide|ryderjet/i.test(host)) {
     debugLog("resolveEmbed", "Using Vidhide resolver", null);
     const resolved = await resolveVidhideUrl(url, referer);
     if (resolved) return resolved;
   }
 
-  if (/bysekoze|filemoon/i.test(host)) {
+  if (/byse|filemoon/i.test(host)) {
     debugLog("resolveEmbed", "Using Filemoon resolver", null);
     const resolved = await resolveFilemoonUrl(url, referer);
     if (resolved) return resolved;
@@ -929,7 +813,7 @@ async function resolveEmbedUrl(url, record, candidate) {
     if (resolved) return resolved;
   }
 
-  if (/dsvplay|doodstream/i.test(host)) {
+  if (/doodstream|dood/i.test(host)) {
     debugLog("resolveEmbed", "Using Doodstream resolver", null);
     const resolved = await resolveDoodstreamUrl(url, referer);
     if (resolved) return resolved;
@@ -961,7 +845,7 @@ async function resolveEmbedUrl(url, record, candidate) {
   }
 
   // 3. PUPPETEER PROTECTED SITE FALLBACK
-  const isProtectedSite = /animeflv|streamwish|vidhide|mixdrop/i.test(host);
+  const isProtectedSite = /streamwish|niramirus|asnwish|vidhide|ryderjet|mixdrop/i.test(host);
   if (isProtectedSite) {
     debugLog("resolveEmbed", "Using puppeteer for protected site", null);
     const resolved = await resolveEmbedWithPuppeteer(url, referer);
@@ -1143,7 +1027,79 @@ async function downloadHlsVideo(finalUrl, filePath, record, candidate) {
   });
 }
 
+function isMegaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") {
+    return false;
+  }
+  return /(?:mega\.nz|mega\.co\.nz)\/(?:file\/|#!)/i.test(rawUrl.trim());
+}
+
+async function downloadMegaVideo(megaUrl, filePath, record, candidate) {
+  let megajs;
+  try {
+    megajs = require("megajs");
+  } catch (err) {
+    throw new Error(`Dependencia megajs no instalada: ${err.message}`);
+  }
+
+  const file = megajs.File.fromURL(megaUrl);
+  await file.loadAttributes();
+
+  record.status = "downloading";
+  record.currentServer = candidate.server || "Mega";
+  record.sourceUrl = megaUrl;
+  record.totalBytes = Number.isFinite(file.size) && file.size > 0 ? file.size : null;
+  record.downloadedBytes = 0;
+  record.progress = 1;
+  record.updatedAt = Date.now();
+
+  const stream = file.download();
+  const writer = fs.createWriteStream(filePath, { flags: "w" });
+
+  stream.on("data", (chunk) => {
+    if (!Buffer.isBuffer(chunk)) return;
+    record.downloadedBytes += chunk.length;
+    record.updatedAt = Date.now();
+    if (record.totalBytes && record.totalBytes > 0) {
+      const pct = Math.floor((record.downloadedBytes / record.totalBytes) * 100);
+      record.progress = Math.max(1, Math.min(99, pct));
+    } else {
+      record.progress = Math.min(90, record.progress + 1);
+    }
+  });
+
+  try {
+    await pipeline(stream, writer);
+  } catch (error) {
+    await removeFileIfExists(filePath);
+    throw new Error(`Transferencia fallida en Mega: ${error.message}`);
+  }
+}
+
 async function downloadFromUrl(record, candidate) {
+  if (isMegaUrl(candidate.url)) {
+    const downloadsDir = getDownloadsDir();
+    const fileName = makeDownloadFilename(record, candidate.url, candidate.server || "mega");
+    const filePath = path.join(downloadsDir, fileName);
+    await downloadMegaVideo(candidate.url, filePath, record, candidate);
+
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.size || stat.size < 512 * 1024) {
+      await removeFileIfExists(filePath);
+      throw new Error(`Archivo invalido en Mega: tamano demasiado pequeno`);
+    }
+
+    record.status = "completed";
+    record.progress = 100;
+    record.fileName = fileName;
+    record.filePath = filePath;
+    record.fileSize = String(stat.size);
+    record.downloadUrl = `${record.baseUrl}/downloads/${fileName}`;
+    record.completedAt = Date.now();
+    record.error = null;
+    return;
+  }
+
   let finalUrl = resolveDirectDownloadUrl(candidate.url, candidate.server);
   finalUrl = await resolveEmbedUrl(finalUrl, record, candidate);
   if (!finalUrl) {
@@ -1275,6 +1231,7 @@ function createDownload(payload, baseUrl) {
     throw new ApiError(400, "Se requiere el parametro url en el body");
   }
 
+  pruneOldRecords();
   const downloadId = randomUUID();
   const record = {
     downloadId,
@@ -1358,6 +1315,7 @@ function createBatch(payload, baseUrl) {
     throw new ApiError(400, "episodes debe contener numeros de episodio validos");
   }
 
+  pruneOldRecords();
   const batchId = randomUUID();
   const entries = normalizedEpisodes.map((episodeNumber) => {
     const episodeUrl = `${animeUrl.replace(/\/$/, "")}/${episodeNumber}`;
@@ -1440,4 +1398,5 @@ module.exports = {
   createBatch,
   getBatch,
   getDownloadsDir,
+  isMegaUrl,
 };

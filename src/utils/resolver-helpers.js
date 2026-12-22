@@ -21,22 +21,8 @@ async function axiosGet(url, opts = {}) {
     });
 }
 
-function transformObeywish(url) {
-  try {
-    const u = new URL(url);
-    if (u.hostname.includes('obeywish.com')) {
-      u.hostname = 'asnwish.com';
-      return u.toString();
-    }
-    return url;
-  } catch {
-    return url;
-  }
-}
-
 module.exports = {
   axiosGet,
   cheerio,
-  transformObeywish,
   UA_FIREFOX
 };

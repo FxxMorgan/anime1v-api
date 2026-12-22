@@ -20,7 +20,6 @@ const SERVER_PATTERNS = [
   { token: "mega", name: "Mega", test: /(mega\.nz|mega)/i },
   { token: "mp4upload", name: "MP4Upload", test: /(mp4upload)/i },
   { token: "1fichier", name: "1Fichier", test: /(1fichier)/i },
-  { token: "fembed", name: "Fembed", test: /(fembed|femax20)/i },
 ];
 
 const VIDEO_URL_REGEX =
@@ -925,7 +924,7 @@ async function getEpisodeLinks(urlCandidate, includeMegaRaw, excludeServersRaw) 
   const includeMega = parseBoolean(includeMegaRaw);
   const excludedTokens = buildExcludedTokens(includeMega, excludeServersRaw);
 
-  const html = await fetchHtml(urlCandidate);
+  const html = await fetchHtml(normalizedUrl);
   const svelteData = extractSvelteData(html);
   const dataRoot = svelteData || {};
 

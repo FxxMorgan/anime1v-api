@@ -60,7 +60,23 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentMode = 'catalog'; // 'catalog' | 'search'
   let infiniteObserver = null;
   
-  const API_KEY = "dev-anime1v-key";
+  const urlParams = new URLSearchParams(window.location.search);
+  const queryApiKey = urlParams.get('apiKey');
+  if (queryApiKey) {
+    try {
+      localStorage.setItem('anime1v_api_key', queryApiKey);
+    } catch (_e) {}
+  }
+  const API_KEY =
+    queryApiKey ||
+    (() => {
+      try {
+        return localStorage.getItem('anime1v_api_key');
+      } catch (_e) {
+        return null;
+      }
+    })() ||
+    "dev-anime1v-key";
   
   const getHeaders = () => ({
     'Content-Type': 'application/json',
@@ -600,12 +616,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const responseData = await res.json();
 
       if (responseData.success && responseData.streamUrl) {
-        console.log(`[STREAMING] Enlace directo resuelto: ${responseData.streamUrl}`);
+        const playbackUrl = responseData.proxyStreamUrl || responseData.streamUrl;
+        console.log(`[STREAMING] Enlace directo resuelto: ${playbackUrl}`);
         playingSubtitle.textContent = `Streaming Directo (${serverName}) — Capítulo ${currentEpisodeNumber}`;
         
         videoLoader.style.opacity = '0';
         videoLoader.style.pointerEvents = 'none';
-        startVideoPlayer(responseData.streamUrl, responseData.mediaType, embedUrl);
+        startVideoPlayer(playbackUrl, responseData.mediaType, embedUrl);
       } else {
         throw new Error("No se devolvió un enlace válido");
       }

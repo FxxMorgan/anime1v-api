@@ -87,3 +87,10 @@ PM2-GUIDE.md
 
 # Archivos de referencia/ejemplo
 ejemplo.html
+
+# Rust build artifacts (optional satellites)
+rust/target/
+
+# Downloaded media and partial transfers
+downloads/
+*.part

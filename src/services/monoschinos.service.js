@@ -3,7 +3,7 @@ const cheerio = require("cheerio");
 const { URL } = require("node:url");
 const { ApiError } = require("../utils/api-error");
 
-const DEFAULT_DOMAIN = "monoschinos2.com";
+const DEFAULT_DOMAIN = "monoschinos.st";
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -284,8 +284,67 @@ async function getEpisodeLinks(urlCandidate, includeMega = false, excludeServers
   };
 }
 
+async function getCatalog(page, genre) {
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const cleanGenre = typeof genre === "string" ? genre.trim().toLowerCase() : "";
+
+  let catalogUrl = `https://${DEFAULT_DOMAIN}/animes?p=${pageNum}`;
+  if (cleanGenre) {
+    catalogUrl += `&genero=${encodeURIComponent(cleanGenre)}`;
+  }
+
+  const html = await fetchHtml(catalogUrl);
+  const $ = cheerio.load(html);
+  const results = [];
+  const seen = new Set();
+
+  $("a[href*='/anime/']").each((_, element) => {
+    const link = $(element).attr("href");
+    const title =
+      $(element).find("h3.title_cap, h3").first().text().trim() || $(element).text().trim();
+    const image = $(element).find("img").attr("data-src") || $(element).find("img").attr("src");
+    const yearStr = $(element).find("span.text-muted").first().text().trim();
+
+    if (!link || !title) return;
+    if ($(element).find("img").length === 0) return;
+
+    const fullUrl = link.startsWith("http") ? link : `https://${DEFAULT_DOMAIN}${link}`;
+    if (seen.has(fullUrl)) return;
+    seen.add(fullUrl);
+
+    const slug = slugFromUrl(link);
+    const year = yearStr && !isNaN(Number(yearStr)) ? Number(yearStr) : null;
+
+    results.push({
+      id: null,
+      title,
+      slug,
+      url: fullUrl,
+      image: image ? (image.startsWith("http") ? image : `https://${DEFAULT_DOMAIN}${image}`) : null,
+      backdrop: null,
+      type: "Anime",
+      score: null,
+      status: null,
+      year,
+    });
+  });
+
+  return {
+    success: true,
+    data: {
+      page: pageNum,
+      genre: cleanGenre || null,
+      results,
+      count: results.length,
+      hasMore: results.length >= 20,
+    },
+    source: "monoschinos",
+  };
+}
+
 module.exports = {
   searchAnime,
   getAnimeInfo,
   getEpisodeLinks,
+  getCatalog,
 };

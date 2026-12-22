@@ -9,8 +9,8 @@ const testUrls = {
     'https://voe.sx/e/aeqe0x9g6h9m'
   ],
   streamwish: [
-    'https://streamwish.com/e/6y8as2f60pzp',
-    'https://awish.pro/e/d4o1s0x7r0n9'
+    'https://asnwish.com/e/6y8as2f60pzp',
+    'https://niramirus.com/e/d4o1s0x7r0n9'
   ],
   streamtape: [
     'https://streamtape.com/e/8x8vqp8qB3TzJ6g',
@@ -33,7 +33,7 @@ async function runTest() {
       const res = await extractVoe(url);
       console.log(`⏱️ Tiempo transcurrido: ${Date.now() - start}ms`);
       console.log(`✨ Resultado VOE:`, res ? `EXITOSO -> ${res}` : '❌ FALLIDO');
-    } else if (url.includes('wish') || url.includes('playnix') || url.includes('medix') || url.includes('awish')) {
+    } else if (url.includes('wish') || url.includes('niramirus') || url.includes('asnwish')) {
       const start = Date.now();
       const res = await extractStreamwish(url);
       console.log(`⏱️ Tiempo transcurrido: ${Date.now() - start}ms`);

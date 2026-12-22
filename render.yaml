@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: anime1v-api
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: API_KEYS
+        generateValue: true
+      - key: DISABLE_AUTH
+        value: "false"
+      - key: DISABLE_RATE_LIMIT
+        value: "false"
+      - key: DAILY_REQUEST_LIMIT
+        value: "500"
+      - key: MAX_CONCURRENT_PAGES
+        value: "1"
+      - key: CACHE_ENABLED
+        value: "true"
+      - key: CACHE_TTL_MS
+        value: "180000"
+      - key: YTDLP_ENABLED
+        value: "false"
+      - key: TRUST_PROXY
+        value: "true"

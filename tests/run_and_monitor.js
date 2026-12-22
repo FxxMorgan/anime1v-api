@@ -2,7 +2,7 @@ const ds = require('../src/services/download.service');
 const svc = require('../src/services/anime.service');
 (async () => {
   try {
-    const info = await svc.getAnimeInfo('https://www4.animeflv.net/anime/luck-and-logic');
+    const info = await svc.getAnimeInfo('https://animeav1.com/media/naruto');
     const episodes = info.data && info.data.episodes;
     const ep1 = episodes && (episodes.find(e => e.number === 1) || episodes[0]);
     if (!ep1 || !ep1.url) {

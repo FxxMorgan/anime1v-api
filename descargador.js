@@ -23,20 +23,18 @@ const C = {
 
 const PROVIDERS = [
   { title: "AnimeAV1     (Recomendado · HD Directo)", value: "animeav1.com" },
-  { title: "AnimeFLV     (Catálogo clásico)", value: "animeflv.net" },
   { title: "JKAnime      (Alternativo)", value: "jkanime.net" },
   { title: "TioAnime     (YourUpload / Directo)", value: "tioanime.com" },
-  { title: "MonosChinos  (Mirrors alternativos)", value: "monoschinos2.com" },
+  { title: "MonosChinos  (Mirrors alternativos)", value: "monoschinos.st" },
   { title: "HentaiLA     (+18)", value: "hentaila.com" },
 ];
 
 const PROVIDER_DOMAINS = {
   "animeav1.com": "AnimeAV1",
-  "animeflv.net": "AnimeFLV",
-  "www4.animeflv.net": "AnimeFLV",
   "jkanime.net": "JKAnime",
   "hentaila.com": "HentaiLA",
   "tioanime.com": "TioAnime",
+  "monoschinos.st": "MonosChinos",
   "monoschinos2.com": "MonosChinos",
 };
 

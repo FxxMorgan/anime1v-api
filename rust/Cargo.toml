@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["media-proxy", "anime1v-dl"]
+
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+authors = ["FxxMorgan"]
+license = "MIT"
